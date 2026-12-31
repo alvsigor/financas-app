@@ -2579,8 +2579,8 @@ function renderCategorias(){
   el('cat-tree').innerHTML=cats.map(cat=>{
     const c=getCatColor(cat.n);
     let rows='<div class="cat-tree-row"><div class="ctr-dot" style="background:'+c+'"></div><span class="ctr-name">'+esc(cat.n)+'</span>'+(cat.s.length?'<span class="ctr-count">'+cat.s.length+'</span>':'')+
-    '<div class="ctr-acts"><button class="act-btn act-add" onclick="openCatCreateModal(\'\',\'cats\',\''+cat.n.replace(/'/g,"\\'")+'\')" title="Adicionar sub">+</button><button class="act-btn act-del" onclick="delCat(\''+cat.n.replace(/'/g,"\\'")+'\',null)" title="Excluir">&#x1F5D1;&#xFE0F;</button></div></div>';
-    cat.s.forEach(sub=>{rows+='<div class="cat-tree-row" style="padding-left:28px"><div class="ctr-dot" style="background:'+c+'"></div><span class="ctr-sub">'+esc(sub)+'</span><div class="ctr-acts"><button class="act-btn act-del" onclick="delCat(\''+cat.n.replace(/'/g,"\\'")+'\',\''+sub.replace(/'/g,"\\'")+'\')">&#x1F5D1;&#xFE0F;</button></div></div>';});
+    '<div class="ctr-acts"><button class="act-btn act-add" onclick="openCatCreateModal(\'\',\'cats\',\''+cat.n.replace(/'/g,"\\'")+'\')" title="Adicionar sub">+</button><button class="act-btn act-edit" data-p="'+esc(cat.n)+'" onclick="renameCat(this.dataset.p,null)" title="Renomear">&#x270F;&#xFE0F;</button><button class="act-btn act-del" onclick="delCat(\''+cat.n.replace(/'/g,"\\'")+'\',null)" title="Excluir">&#x1F5D1;&#xFE0F;</button></div></div>';
+    cat.s.forEach(sub=>{rows+='<div class="cat-tree-row" style="padding-left:28px"><div class="ctr-dot" style="background:'+c+'"></div><span class="ctr-sub">'+esc(sub)+'</span><div class="ctr-acts"><button class="act-btn act-edit" data-p="'+esc(cat.n)+'" data-s="'+esc(sub)+'" onclick="renameCat(this.dataset.p,this.dataset.s)" title="Renomear">&#x270F;&#xFE0F;</button><button class="act-btn act-del" onclick="delCat(\''+cat.n.replace(/'/g,"\\'")+'\',\''+sub.replace(/'/g,"\\'")+'\')">&#x1F5D1;&#xFE0F;</button></div></div>';});
     return rows;
   }).join('');
 }
@@ -2590,6 +2590,33 @@ function delCat(parent,sub){
   if(sub){const p=cats.find(c=>c.n===parent);if(p)p.s=p.s.filter(s=>s!==sub);}
   else{CATS[catPageType]=cats.filter(c=>c.n!==parent);}
   renderCategorias();updateCatCounts();autoSave();
+}
+// Renomeia uma categoria ou subcategoria e atualiza os lançamentos e as regras que usam o nome antigo.
+// Se o mesmo nome existir em outro tipo (ex.: Réveillon em Despesas e em Receitas), oferece renomear lá também.
+function renameCat(parent,sub){
+  const type=catPageType,old=sub||parent;
+  let nv=prompt('Novo nome para "'+old+'":',old);
+  if(nv===null)return;nv=nv.trim();
+  if(!nv||nv===old)return;
+  const has=(ty,n)=>getCatList(ty).some(c=>c.n===n||(c.s||[]).includes(n));
+  if(has(type,nv)){alert('Já existe uma categoria chamada "'+nv+'".');return;}
+  const LBL={despesa:'Despesas',receita:'Receitas',transferencia:'Transferências'};
+  const others=['despesa','receita','transferencia'].filter(t=>t!==type&&has(t,old)&&!has(t,nv));
+  const types=[type];
+  if(others.length&&confirm('"'+old+'" também existe em '+others.map(t=>LBL[t]).join(' e ')+'. Renomear lá também?'))types.push(...others);
+  types.forEach(ty=>{
+    getCatList(ty).forEach(c=>{
+      if(ty===type&&sub){if(c.n===parent)c.s=c.s.map(x=>x===old?nv:x);return;}
+      if(c.n===old)c.n=nv;
+      if(c.s)c.s=c.s.map(x=>x===old?nv:x);
+    });
+    S.txs.forEach(t=>{if(t.type===ty&&t.category===old)t.category=nv;});
+    RULES.forEach(r=>{if(r.type===ty&&r.category===old)r.category=nv;});
+  });
+  if(catDetailName===old)catDetailName=nv;
+  renderCategorias();updateCatCounts();updateRuleBadges();autoSave();
+  try{render();}catch(e){}
+  showToast('Categoria renomeada para "'+nv+'"');
 }
 function updateCatCounts(){
   const ed=el('catcount-d');if(ed)ed.textContent=countCats('despesa');
@@ -3637,22 +3664,45 @@ function renderCatDetail(){
   const allTxs=getMonthTxs(catDetailYear,catDetailMonth);
   const catD=CATS.despesa.find(c=>c.n===name);
   const catR=CATS.receita.find(c=>c.n===name);
-  const catEntry=catD||catR;
-  const isRec=!!catR||(!catD&&CATS.receita.some(c=>c.s.includes(name)));
+  // Mesmo nome em Despesas e em Receitas: usa o tipo que tem lançamentos (despesa tem prioridade)
+  let isRec=!!catR||(!catD&&CATS.receita.some(c=>c.s.includes(name)));
+  if(catD&&catR){
+    const _inCat=(c,t)=>t.category===c.n||(c.s||[]).includes(t.category);
+    const hasD=S.txs.some(t=>t.type==='despesa'&&_inCat(catD,t));
+    const hasR=S.txs.some(t=>t.type==='receita'&&_inCat(catR,t));
+    isRec=hasR&&!hasD;
+  }
+  const catEntry=isRec?(catR||catD):(catD||catR);
+  // Categoria que existe em Despesas e em Receitas (ex.: evento com gastos e reembolsos): mostra as duas juntas
+  const mixed=!!(catD&&catR);
+  const _inMixed=t=>t.category===name||(catD&&catD.s.includes(t.category))||(catR&&catR.s.includes(t.category));
   const tt=isRec?'receita':'despesa';
   const isParent=!!(catEntry&&catEntry.s&&catEntry.s.length>0);
   const pname=getParent(name);
   const pe=pname?CATS.despesa.find(c=>c.n===pname)||CATS.receita.find(c=>c.n===pname):null;
   const totExp=allTxs.filter(t=>t.type==='despesa').reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
   const totInc=allTxs.filter(t=>t.type==='receita').reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
-  let ctxs=isParent&&catEntry?allTxs.filter(t=>t.category===name||catEntry.s.includes(t.category)):allTxs.filter(t=>t.category===name);
+  let ctxs=mixed?allTxs.filter(_inMixed):isParent&&catEntry?allTxs.filter(t=>t.category===name||catEntry.s.includes(t.category)):allTxs.filter(t=>t.category===name);
   const ctot=ctxs.filter(t=>t.type===tt).reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
   const compR=totInc>0?((ctot/totInc)*100).toFixed(2).replace('.',','):'0,00';
   const pctD=totExp>0?((ctot/totExp)*100).toFixed(2).replace('.',','):'0,00';
   let html='';
+  if(mixed){
+    const _sum=(arr,ty)=>arr.filter(t=>t.type===ty).reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
+    const mD=_sum(ctxs,'despesa'),mR=_sum(ctxs,'receita'),mS=mR-mD;
+    const allC=S.txs.filter(_inMixed),aS=_sum(allC,'receita')-_sum(allC,'despesa');
+    const _col=v=>v<0?'var(--red)':'var(--green)';
+    const _row=(lbl,v,col,bold)=>'<div class="catd-stat-row"><span class="catd-stat-lbl"'+(bold?' style="font-weight:600;color:var(--t1)"':'')+'>'+lbl+'</span><span style="font-family:var(--mono);font-weight:600;color:'+col+'">'+fmCents(v)+'</span></div>';
+    html+='<div class="card" style="margin-bottom:12px">'
+      +_row('Despesas no mês',-mD,'var(--red)')
+      +_row('Receitas no mês',mR,'var(--green)')
+      +_row('Saldo no mês',mS,_col(mS),true)
+      +(aS!==mS?_row('Saldo total (todos os meses)',aS,_col(aS),true):'')
+      +'</div>';
+  }else
   html+='<div class="card" style="margin-bottom:12px">'
-    +'<div class="catd-stat-row"><span class="catd-stat-lbl">Total de '+(isRec?'receitas':'despesas')+'</span><span style="font-family:var(--mono);font-weight:600;color:var(--red)">'+fmCents(-totExp)+'</span></div>'
-    +'<div class="catd-stat-row"><span class="catd-stat-lbl">'+esc(name)+'</span><span style="font-family:var(--mono);font-weight:600;color:var(--red)">'+fmCents(-ctot)+'</span></div>'
+    +'<div class="catd-stat-row"><span class="catd-stat-lbl">Total de '+(isRec?'receitas':'despesas')+'</span><span style="font-family:var(--mono);font-weight:600;color:'+(isRec?'var(--green)':'var(--red)')+'">'+fmCents(isRec?totInc:-totExp)+'</span></div>'
+    +'<div class="catd-stat-row"><span class="catd-stat-lbl">'+esc(name)+'</span><span style="font-family:var(--mono);font-weight:600;color:'+(isRec?'var(--green)':'var(--red)')+'">'+fmCents(isRec?ctot:-ctot)+'</span></div>'
     +'<div class="catd-stat-row"><span class="catd-stat-lbl">Comprometimento de renda</span><span class="catd-badge">'+compR+'%</span></div></div>';
   if(isParent){
     html+='<div class="catd-pct-card" style="margin-bottom:12px"><div class="catd-pct-big">'+pctD+'%</div><div class="catd-pct-label">de participação em Despesa</div></div>';
@@ -3680,11 +3730,11 @@ function renderCatDetail(){
         +'</div></div>';
     }
   }
-  const dt=ctxs.filter(t=>t.type===tt).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+  const dt=ctxs.filter(t=>mixed?(t.type==='despesa'||t.type==='receita'):t.type===tt).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
   if(dt.length){
-    const tot2=dt.reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
-    html+='<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px"><span class="catd-section-lbl">LANÇAMENTOS</span><span style="font-size:11px;color:var(--t3)">'+dt.length+' itens &middot; '+fmCents(-tot2)+'</span></div>'
-      +dt.map(t=>{const av=t.amount||0,rv=Math.floor(av),cv=Math.round((av-rv)*100);const stag=t.category!==name?'<span style="font-size:9px;background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:1px 5px;margin-left:4px;color:var(--t3)">'+esc(t.category)+'</span>':'';return'<div class="catd-tx-item" data-txid="'+t.id+'" onclick="editTx(this.dataset.txid)"><div class="catd-tx-date">'+fmDate(t.date)+'</div><div class="catd-tx-inf"><div class="catd-tx-nm">'+esc(trunc(t.desc||'Sem descrição',24))+stag+(t.tag?'<span class="tx-tag">'+esc(t.tag)+'</span>':'')+'</div><div class="catd-tx-ct">'+esc(t.account||'')+'</div></div><div class="catd-tx-val" style="opacity:'+(isConf(t)?1:.6)+'">'+(isRec?'+':'-')+'R$ '+rv.toLocaleString('pt-BR')+','+String(cv).padStart(2,'0')+'</div></div>';}).join('')
+    const tot2=mixed?dt.reduce((a,t)=>a+(t.type==='receita'?1:-1)*Math.round((t.amount||0)*100),0):-dt.reduce((a,t)=>a+Math.round((t.amount||0)*100),0);
+    html+='<div class="card"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px"><span class="catd-section-lbl">LANÇAMENTOS</span><span style="font-size:11px;color:var(--t3)">'+dt.length+' itens &middot; '+fmCents(isRec&&!mixed?-tot2:tot2)+'</span></div>'
+      +dt.map(t=>{const av=t.amount||0,rv=Math.floor(av),cv=Math.round((av-rv)*100);const stag=t.category!==name?'<span style="font-size:9px;background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:1px 5px;margin-left:4px;color:var(--t3)">'+esc(t.category)+'</span>':'';return'<div class="catd-tx-item" data-txid="'+t.id+'" onclick="editTx(this.dataset.txid)"><div class="catd-tx-date">'+fmDate(t.date)+'</div><div class="catd-tx-inf"><div class="catd-tx-nm">'+esc(trunc(t.desc||'Sem descrição',24))+stag+(t.tag?'<span class="tx-tag">'+esc(t.tag)+'</span>':'')+'</div><div class="catd-tx-ct">'+esc(t.account||'')+'</div></div><div class="catd-tx-val" style="opacity:'+(isConf(t)?1:.6)+((mixed?t.type==='receita':isRec)?';color:var(--green)':'')+'">'+((mixed?t.type==='receita':isRec)?'+':'-')+'R$ '+rv.toLocaleString('pt-BR')+','+String(cv).padStart(2,'0')+'</div></div>';}).join('')
       +'</div>';
   }else html+='<div class="empty-st" style="padding:40px"><div class="empty-ico">&#x1F4CB;</div><div class="empty-ttl">Nenhum lançamento neste período</div></div>';
   el('catd-content').innerHTML=html;
