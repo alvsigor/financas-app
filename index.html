@@ -2227,6 +2227,8 @@ function render(){
   try{_lcPanelSync();}catch(e){console.warn('_lcPanelSync',e);}
   const blr=el('bl-rec');if(blr){const r=Math.floor(inc/100),c=inc%100;blr.textContent='R$ '+r.toLocaleString('pt-BR')+','+String(c).padStart(2,'0');}
   const bld=el('bl-dep');if(bld){const r=Math.floor(exp/100),c=exp%100;bld.textContent='R$ '+r.toLocaleString('pt-BR')+','+String(c).padStart(2,'0');}
+  // Tela de categoria aberta: redesenha junto (ex.: depois de editar ou excluir um lançamento nela)
+  try{renderCatDetail();}catch(e){console.warn('renderCatDetail',e);}
 }
 function renderBar(inc,exp){
   const wrap=el('bar-chart');if(!wrap)return;
@@ -3821,12 +3823,26 @@ function _applyNavState(state){
     goPage(page,null,true);
   }
 }
+// Fechar um modal pelo botão troca a entrada dele por uma cópia da tela atual (_navReplaceIfOverlay).
+// Isso deixa entradas repetidas no histórico, e o "voltar" parecia não funcionar.
+// Se a entrada de destino é a mesma tela que já está aberta e não há nada aberto por cima, pula para a anterior.
+function _navSameView(s){
+  if(!s)return false;
+  if(s.t==='catdetail')return currentPage==='catdetail'&&catDetailName===s.name;
+  if(s.t==='page')return currentPage===(s.page||'overview');
+  return false;
+}
+function _navOverlayOpen(){
+  return ['m-overlay','rm-overlay','cc-overlay','ac-overlay','gh-modal'].some(function(id){const o=el(id);return o&&o.classList.contains('open');})
+    ||!!document.querySelector('.sidebar.mob-open');
+}
 window.addEventListener('popstate',function(e){
+  if(e.state&&!e.state.root&&!_navOverlayOpen()&&_navSameView(e.state)){try{history.back();}catch(x){}return;}
   _histApplying=true;
   _applyNavState(e.state);
   setTimeout(function(){_histApplying=false;},0);
 });
-history.replaceState({t:'page',page:'overview'},'');
+history.replaceState({t:'page',page:'overview',root:true},'');
 function toggleMobSidebar(){
   const sb=document.querySelector('.sidebar');const bd=el('mob-sidebar-backdrop');
   if(!sb)return;
